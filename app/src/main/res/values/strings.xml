@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">SuperZen</string>
+    <string name="camera_permission_required">Camera permission is required to use this app</string>
+    <string name="audio_permission_required">Audio permission is required to record videos</string>
+</resources>
