@@ -12,6 +12,8 @@ data class CameraUiState(
     val selectedLens: CameraLens? = null,
     val currentCapabilities: CameraCapabilities? = null,
     val zoomLevel: Float = 1f,
+    val cameraFacing: Int = android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK,
+    val selectedVideoQuality: VideoQuality? = null,
     
     // Mode & Settings
     val currentMode: CameraMode = CameraMode.PHOTO,
@@ -20,7 +22,15 @@ data class CameraUiState(
     
     // UI State
     val isProControlsVisible: Boolean = false,
+    val isZoomSliderVisible: Boolean = false,
     val isRecording: Boolean = false,
+    
+    // General Settings
+    val isGeneralSettingsVisible: Boolean = false,
+    val isGridEnabled: Boolean = false,
+    val isLevelerEnabled: Boolean = false,
+    val isQrScanEnabled: Boolean = false, // If true, enables generic QR scanning in Photo mode too? Or just enables Scan mode availability? Let's assume generic overlay for now.
+    val isHistogramEnabled: Boolean = false, // Explicit toggle for histogram
     val accentColor: AccentColor = AccentColor.GOLD,
     
     // Permissions
@@ -56,11 +66,22 @@ sealed class CameraUiEvent {
     data class FlashModeChanged(val mode: FlashMode) : CameraUiEvent()
     data class ProSettingsChanged(val settings: ProSettings) : CameraUiEvent()
     data class ZoomChanged(val zoom: Float) : CameraUiEvent()
+
     data class AccentColorChanged(val color: AccentColor) : CameraUiEvent()
+    data class VideoQualitySelected(val quality: VideoQuality) : CameraUiEvent()
     
     object CapturePhoto : CameraUiEvent()
     object ToggleVideoRecording : CameraUiEvent()
     object ToggleProControls : CameraUiEvent()
+    data class SetZoomSliderVisibility(val visible: Boolean) : CameraUiEvent()
+    
+    // Settings Events
+    object ToggleGeneralSettings : CameraUiEvent()
+    data class SetGridEnabled(val enabled: Boolean) : CameraUiEvent()
+    data class SetLevelerEnabled(val enabled: Boolean) : CameraUiEvent()
+    data class SetQrScanEnabled(val enabled: Boolean) : CameraUiEvent()
+    data class SetHistogramEnabled(val enabled: Boolean) : CameraUiEvent()
+    
     object SwitchCamera : CameraUiEvent()
     object DismissError : CameraUiEvent()
     

@@ -38,38 +38,56 @@ fun GlassOverlay(
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .then(
-                // Blur only works on Android 12+
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    Modifier.blur(blurRadius)
-                } else {
-                    Modifier
-                }
-            )
-            .background(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        backgroundColor.copy(alpha = backgroundColor.alpha * 1.2f),
-                        backgroundColor
-                    )
-                ),
-                shape = shape
-            )
-            .border(
-                width = borderWidth,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        borderColor,
-                        borderColor.copy(alpha = borderColor.alpha * 0.5f)
-                    )
-                ),
-                shape = shape
-            )
-    ) {
-        content()
+    Box(modifier = modifier) {
+        // 1. Background Layer (Blurred)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clip(shape)
+                .then(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Modifier.blur(blurRadius)
+                    } else {
+                        Modifier
+                    }
+                )
+                .background(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            backgroundColor.copy(alpha = backgroundColor.alpha * 1.2f),
+                            backgroundColor
+                        )
+                    ),
+                    shape = shape
+                )
+        )
+
+        // 2. Border Layer (Unblurred)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .border(
+                     width = borderWidth,
+                     brush = Brush.verticalGradient(
+                         colors = listOf(
+                             borderColor,
+                             borderColor.copy(alpha = borderColor.alpha * 0.5f)
+                         )
+                     ),
+                     shape = shape
+                )
+                .clip(shape)
+        )
+
+        // 3. Content Layer (Unblurred)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clip(shape),
+            contentAlignment = androidx.compose.ui.Alignment.Center
+        ) {
+            content()
+        }
     }
 }
 

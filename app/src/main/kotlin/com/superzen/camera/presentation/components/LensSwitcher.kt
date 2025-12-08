@@ -3,8 +3,10 @@ package com.superzen.camera.presentation.components
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -29,19 +31,24 @@ fun LensSwitcher(
     lenses: List<CameraLens>,
     selectedLens: CameraLens?,
     onLensSelected: (CameraLens) -> Unit,
+    onZoomDataToggle: ((Boolean) -> Unit)? = null, // Optional callback for zoom slider toggle
     modifier: Modifier = Modifier,
     accentColor: Color = Color.White
 ) {
+    // Filter to show only lenses <= 2x
+    val visibleLenses = lenses.filter { it.zoomFactor <= 2.0f }
+
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        lenses.forEach { lens ->
+        visibleLenses.forEach { lens ->
             LensButton(
                 lens = lens,
                 isSelected = lens.id == selectedLens?.id,
                 onClick = { onLensSelected(lens) },
+                onLongClick = if (lens.zoomFactor == 2.0f) { { onZoomDataToggle?.invoke(true) } } else null,
                 accentColor = accentColor
             )
         }
@@ -49,13 +56,15 @@ fun LensSwitcher(
 }
 
 /**
- * Individual lens button
+ * Individual lens button with optional long click
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LensButton(
     lens: CameraLens,
     isSelected: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     accentColor: Color
 ) {
     val buttonSize by animateDpAsState(
@@ -71,10 +80,11 @@ private fun LensButton(
         modifier = Modifier
             .size(buttonSize)
             .clip(CircleShape)
-            .clickable(
+            .combinedClickable(
                 onClick = onClick,
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() }
+                onLongClick = onLongClick,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null // Custom ripple if needed, null for now to match style
             )
             .background(
                 color = if (isSelected) Color.White.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.1f),

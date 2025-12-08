@@ -71,7 +71,9 @@ class CameraViewModel @Inject constructor(
                 }
 
                 // Load capabilities for selected lens
-                defaultLens?.let { loadLensCapabilities(it.id) }
+                if (defaultLens != null) {
+                    loadLensCapabilities(defaultLens.id)
+                }
 
                 Log.d(TAG, "Loaded ${lenses.size} lenses, selected: ${defaultLens?.displayName}")
             } catch (e: Exception) {
@@ -93,7 +95,16 @@ class CameraViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val capabilities = cameraRepository.getLensCapabilities(lensId)
-                _uiState.update { it.copy(currentCapabilities = capabilities) }
+                
+                // Select default video quality (Highest available) if not set
+                val defaultQuality = capabilities?.supportedVideoQualities?.maxByOrNull { it.width * it.height * it.fps }
+                
+                _uiState.update { 
+                    it.copy(
+                        currentCapabilities = capabilities,
+                        selectedVideoQuality = defaultQuality
+                    ) 
+                }
                 
                 Log.d(TAG, "Capabilities for $lensId: $capabilities")
             } catch (e: Exception) {
@@ -128,11 +139,25 @@ class CameraViewModel @Inject constructor(
             is CameraUiEvent.CapturePhoto -> capturePhoto()
             is CameraUiEvent.ToggleVideoRecording -> toggleVideoRecording()
             is CameraUiEvent.ToggleProControls -> toggleProControls()
+            is CameraUiEvent.SetZoomSliderVisibility -> setZoomSliderVisibility(event.visible)
+            
+            is CameraUiEvent.ToggleGeneralSettings -> toggleGeneralSettings()
+            is CameraUiEvent.SetGridEnabled -> setGridEnabled(event.enabled)
+            is CameraUiEvent.SetLevelerEnabled -> setLevelerEnabled(event.enabled)
+            is CameraUiEvent.SetQrScanEnabled -> setQrScanEnabled(event.enabled)
+            is CameraUiEvent.SetHistogramEnabled -> setHistogramEnabled(event.enabled)
+            
             is CameraUiEvent.SwitchCamera -> switchCamera()
             is CameraUiEvent.DismissError -> dismissError()
             is CameraUiEvent.ScanDocument -> { /* No-op, handled by UI */ }
+
             is CameraUiEvent.DocumentScanned -> onDocumentScanned(event.uris)
+            is CameraUiEvent.VideoQualitySelected -> selectVideoQuality(event.quality)
         }
+    }
+
+    private fun selectVideoQuality(quality: VideoQuality) {
+        _uiState.update { it.copy(selectedVideoQuality = quality) }
     }
 
     private fun onDocumentScanned(uris: List<android.net.Uri>) {
@@ -152,7 +177,7 @@ class CameraViewModel @Inject constructor(
             try {
                 cameraRepository.switchLens(lens)
                     .onSuccess {
-                        _uiState.update { it.copy(selectedLens = lens) }
+                        _uiState.update { it.copy(selectedLens = lens, isZoomSliderVisible = false) }
                         loadLensCapabilities(lens.id)
                         Log.d(TAG, "Switched to lens: ${lens.displayName}")
                     }
@@ -321,7 +346,7 @@ class CameraViewModel @Inject constructor(
             } else {
                 // Start recording
                 try {
-                    val quality = VideoQuality(1920, 1080, 30, VideoCodec.H264)
+                    val quality = currentState.selectedVideoQuality ?: VideoQuality(1920, 1080, 30, VideoCodec.H264)
                     cameraRepository.startVideoRecording(quality)
                         .onSuccess {
                             _uiState.update { it.copy(isRecording = true) }
@@ -430,8 +455,47 @@ class CameraViewModel @Inject constructor(
      * Switch between front and back camera
      */
     private fun switchCamera() {
-        // TODO: Implement front camera support
-        Log.d(TAG, "Switch camera not yet implemented")
+        viewModelScope.launch {
+            try {
+                cameraRepository.switchCameraFacing()
+                    .onSuccess {
+                        // Reload available lenses for the new camera facing
+                        loadAvailableLenses()
+
+                        // Update facing in state to trigger Re-Bind in UI
+                        _uiState.update { 
+                            it.copy(
+                                cameraFacing = if (it.cameraFacing == android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK) 
+                                    android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT 
+                                else 
+                                    android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK,
+                                isLoading = true
+                            )
+                        }
+
+                        // Camera will be rebound on next bindCameraPreview call
+                        // Trigger a state update to force rebind
+                        
+                        // Small delay to ensure state propagates
+                        kotlinx.coroutines.delay(100)
+                        
+                        _uiState.update { it.copy(isLoading = false) }
+                        
+                        Log.d(TAG, "Camera switched successfully")
+                    }
+                    .onFailure { error ->
+                        Log.e(TAG, "Failed to switch camera", error)
+                        _uiState.update {
+                            it.copy(errorMessage = "Failed to switch camera: ${error.message}")
+                        }
+                    }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error switching camera", e)
+                _uiState.update {
+                    it.copy(errorMessage = "Error switching camera: ${e.message}")
+                }
+            }
+        }
     }
 
     /**
@@ -439,5 +503,32 @@ class CameraViewModel @Inject constructor(
      */
     private fun dismissError() {
         _uiState.update { it.copy(errorMessage = null) }
+    }
+    /**
+     * Set zoom slider visibility
+     */
+    private fun setZoomSliderVisibility(visible: Boolean) {
+        _uiState.update { it.copy(isZoomSliderVisible = visible) }
+    }
+
+    private fun toggleGeneralSettings() {
+        _uiState.update { it.copy(isGeneralSettingsVisible = !it.isGeneralSettingsVisible) }
+    }
+
+    private fun setGridEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(isGridEnabled = enabled) }
+    }
+
+    private fun setLevelerEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(isLevelerEnabled = enabled) }
+    }
+
+    private fun setQrScanEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(isQrScanEnabled = enabled) }
+        // Potentially toggle analysis usage here if needed, but for now just UI state
+    }
+
+    private fun setHistogramEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(isHistogramEnabled = enabled) }
     }
 }

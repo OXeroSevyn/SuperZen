@@ -74,4 +74,9 @@ interface ICameraRepository {
      * Set image analyzer for scanning
      */
     fun setImageAnalyzer(analyzer: androidx.camera.core.ImageAnalysis.Analyzer)
+
+    /**
+     * Switch between front and back camera
+     */
+    suspend fun switchCameraFacing(): Result<Unit>
 }

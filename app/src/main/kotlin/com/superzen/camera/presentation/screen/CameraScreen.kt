@@ -63,13 +63,31 @@ private fun CameraScreenContent(
             .background(Color.Black)
     ) {
         // Camera Preview
-        CameraPreview(
-            onSurfaceProviderReady = onBindCamera,
-            modifier = Modifier.fillMaxSize()
-        )
+        // Keying by cameraFacing AND currentMode forces recomposition (and thus rebinding) when camera switches
+        // This is crucial to attach correct use cases (e.g. ImageAnalysis for Pro/Scan)
+        key(uiState.cameraFacing, uiState.currentMode) {
+            CameraPreview(
+                onSurfaceProviderReady = onBindCamera,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         
-        // QR/Barcode Overlay (SCAN mode)
-        if (uiState.currentMode == CameraMode.SCAN) {
+        // Grid Overlay
+        if (uiState.isGridEnabled) {
+            GridOverlay(modifier = Modifier.fillMaxSize())
+        }
+
+        // Leveler Overlay
+        if (uiState.isLevelerEnabled) {
+            LevelerOverlay(
+                modifier = Modifier.fillMaxSize(),
+                roll = 0f, // TODO: Wire up sensors
+                pitch = 0f
+            )
+        }
+
+        // QR/Barcode Overlay (Generic or Scan mode)
+        if (uiState.currentMode == CameraMode.SCAN || uiState.isQrScanEnabled) {
              BarcodeOverlay(
                  barcodes = uiState.detectedBarcodes,
                  modifier = Modifier.align(Alignment.BottomCenter)
@@ -93,39 +111,65 @@ private fun CameraScreenContent(
                 accentColor = uiState.accentColor.color
             )
             
-            // Settings button (opens pro controls in PRO mode)
-            if (uiState.currentMode == CameraMode.PRO) {
-                SettingsButton(
-                    onClick = { onEvent(CameraUiEvent.ToggleProControls) },
+            // Settings button (General Settings Menu)
+            SettingsButton(
+                onClick = { onEvent(CameraUiEvent.ToggleGeneralSettings) },
+                accentColor = uiState.accentColor.color
+            )
+            
+            // Video Quality Selector (VIDEO mode only)
+            if (uiState.currentMode == CameraMode.VIDEO) {
+                VideoQualitySelector(
+                    supportedQualities = uiState.currentCapabilities?.supportedVideoQualities ?: emptyList(),
+                    selectedQuality = uiState.selectedVideoQuality,
+                    onQualitySelected = { quality ->
+                        onEvent(CameraUiEvent.VideoQualitySelected(quality))
+                    },
                     accentColor = uiState.accentColor.color
                 )
             }
         }
         
-        // Lens Switcher (centered, middle-bottom area)
-        if (uiState.availableLenses.isNotEmpty()) {
-            LensSwitcher(
-                lenses = uiState.availableLenses,
-                selectedLens = uiState.selectedLens,
-                onLensSelected = { lens ->
-                    onEvent(CameraUiEvent.LensSelected(lens))
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 180.dp),
-                accentColor = uiState.accentColor.color
-            )
-        }
+        // Lens Switcher moved to Bottom Controls Column for better stacking
+
         
         // Bottom Controls
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(bottom = 32.dp),
+                .padding(bottom = 16.dp), // Reduced bottom padding for the dock
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Zoom Slider (Precision Control)
+            if (uiState.isZoomSliderVisible) {
+                ZoomSlider(
+                    currentZoom = uiState.zoomLevel,
+                    onZoomChanged = { zoom ->
+                        onEvent(CameraUiEvent.ZoomChanged(zoom))
+                    },
+                    modifier = Modifier.padding(bottom = 8.dp),
+                    accentColor = uiState.accentColor.color
+                )
+            }
+
+            // Lens Switcher (Stacked at top of controls)
+            if (uiState.availableLenses.isNotEmpty()) {
+                LensSwitcher(
+                    lenses = uiState.availableLenses,
+                    selectedLens = uiState.selectedLens,
+                    onLensSelected = { lens ->
+                        onEvent(CameraUiEvent.LensSelected(lens))
+                    },
+                    onZoomDataToggle = { visible ->
+                        onEvent(CameraUiEvent.SetZoomSliderVisibility(visible))
+                    },
+                    modifier = Modifier.padding(bottom = 8.dp),
+                    accentColor = uiState.accentColor.color
+                )
+            }
+
             // Document Scanner Button (SCAN mode only)
             if (uiState.currentMode == CameraMode.SCAN) {
                 DocumentScanButton(
@@ -133,8 +177,7 @@ private fun CameraScreenContent(
                         onEvent(CameraUiEvent.DocumentScanned(uris))
                     },
                     onError = { error ->
-                        // Show error via snackbar (by updating state via event if we had one, or local state)
-                        // For now we assume happy path or add an event to show error
+                        // Show error via snackbar
                     },
                     accentColor = uiState.accentColor.color
                 )
@@ -186,24 +229,27 @@ private fun CameraScreenContent(
             )
         }
         
-        // Pro Controls Panel (slides up from bottom)
+        // Pro Controls Panel (Always visible in Pro Mode)
         if (uiState.currentMode == CameraMode.PRO) {
             ProControlsPanel(
-                isVisible = uiState.isProControlsVisible,
+                isVisible = true, // Always visible when in Pro Mode, no separate toggle
                 currentSettings = uiState.proSettings,
                 isoRange = uiState.currentCapabilities?.supportedIsoRange,
                 shutterSpeedRange = uiState.currentCapabilities?.supportedExposureTimeRange,
                 onSettingsChanged = { settings ->
                     onEvent(CameraUiEvent.ProSettingsChanged(settings))
                 },
-                onDismiss = { onEvent(CameraUiEvent.ToggleProControls) },
-                modifier = Modifier.align(Alignment.BottomCenter),
+                onDismiss = { /* No dismiss for persistent panel, or maybe hide/collapse? */ },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 180.dp), // Lift above bottom bar? or replace?
+                // Visual Design Request: "select pro those pro settings should appear... unbind from top"
+                // Typically Pro controls sit above the shutter or replace unrelated UI.
+                // Let's position it above the Mode Selector/Control Bar so it doesn't cover the shutter.
                 accentColor = uiState.accentColor.color
             )
         }
 
         // Real-time Histogram (Pro Mode)
-        if (uiState.currentMode == CameraMode.PRO && uiState.isProControlsVisible) {
+        if (uiState.isHistogramEnabled) {
             HistogramOverlay(
                 histogramData = uiState.histogramData,
                 modifier = Modifier
@@ -211,6 +257,22 @@ private fun CameraScreenContent(
                     .padding(top = 100.dp, end = 16.dp)
             )
         }
+        
+        // General Settings Panel Overlay
+        GeneralSettingsPanel(
+            isVisible = uiState.isGeneralSettingsVisible,
+            isGridEnabled = uiState.isGridEnabled,
+            onGridChanged = { onEvent(CameraUiEvent.SetGridEnabled(it)) },
+            isLevelerEnabled = uiState.isLevelerEnabled,
+            onLevelerChanged = { onEvent(CameraUiEvent.SetLevelerEnabled(it)) },
+            isQrScanEnabled = uiState.isQrScanEnabled,
+            onQrScanChanged = { onEvent(CameraUiEvent.SetQrScanEnabled(it)) },
+            isHistogramEnabled = uiState.isHistogramEnabled,
+            onHistogramChanged = { onEvent(CameraUiEvent.SetHistogramEnabled(it)) },
+            onDismiss = { onEvent(CameraUiEvent.ToggleGeneralSettings) },
+            modifier = Modifier.align(Alignment.TopCenter),
+            accentColor = uiState.accentColor.color
+        )
 
         // Error message snackbar
         uiState.errorMessage?.let { error ->

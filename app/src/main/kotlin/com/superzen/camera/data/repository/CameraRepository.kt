@@ -14,6 +14,7 @@ import android.util.Log
 import android.util.Range
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
 import androidx.camera.extensions.ExtensionMode
@@ -59,6 +60,7 @@ class CameraRepository @Inject constructor(
     private var currentMode: CameraMode = CameraMode.PHOTO
     private var currentFlashMode: FlashMode = FlashMode.OFF
     private var currentProSettings: ProSettings = ProSettings()
+    private var currentCameraFacing: Int = CameraCharacteristics.LENS_FACING_BACK
 
     override fun observeZoomLevel(): Flow<Float> = _zoomLevel.asStateFlow()
 
@@ -69,16 +71,44 @@ class CameraRepository @Inject constructor(
         val lenses = mutableListOf<CameraLens>()
 
         try {
+            // 1. Determine "Base" Focal Length (the "1x" lens)
             val cameraIds = cameraManager.cameraIdList
+            
+            var baseFocalLength = 24f // Fallback
+            
+            // Try to find the "main" physical lens for the current facing
+            cameraIds.firstOrNull { id ->
+                 val chars = cameraManager.getCameraCharacteristics(id)
+                 chars.get(CameraCharacteristics.LENS_FACING) == currentCameraFacing
+            }?.let { mainId ->
+                 val chars = cameraManager.getCameraCharacteristics(mainId)
+                 // If it's logical, check its physical IDs
+                 val physicalIds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                     chars.physicalCameraIds.toList()
+                 } else { emptyList() }
+
+                 if (physicalIds.isNotEmpty()) {
+                     // The first physical ID is often the "Master" or "Wide"
+                     val mainPhysicalId = physicalIds.first()
+                     val mainChars = cameraManager.getCameraCharacteristics(mainPhysicalId)
+                     mainChars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.let {
+                         baseFocalLength = it
+                     }
+                 } else {
+                     // Logical only
+                       chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.let {
+                         baseFocalLength = it
+                     }
+                 }
+            }
+            
+            Log.d(TAG, "Base Focal Length determined as: ${baseFocalLength}mm")
 
             for (cameraId in cameraIds) {
                 val characteristics = cameraManager.getCameraCharacteristics(cameraId)
                 val lensFacing = characteristics.get(CameraCharacteristics.LENS_FACING)
                     ?: CameraCharacteristics.LENS_FACING_BACK
-
-                // Only process back cameras for now
-                if (lensFacing != CameraCharacteristics.LENS_FACING_BACK) continue
-
+                
                 // Get physical camera IDs
                 val physicalCameras = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     characteristics.physicalCameraIds.toList()
@@ -86,17 +116,30 @@ class CameraRepository @Inject constructor(
                     emptyList()
                 }
 
-                Log.d(TAG, "Camera $cameraId has ${physicalCameras.size} physical cameras")
-
                 if (physicalCameras.isEmpty()) {
-                    // Logical camera only - create default lens
+                    // Logical camera only
                     val focalLengths = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                    val focalLength = focalLengths?.firstOrNull() ?: baseFocalLength
+                    
+                    // Ratio relative to our determined base
+                    val zoomFactor = focalLength / baseFocalLength
+                    
+                    // Simple displayName logic based on ratio
+                    val displayName = when {
+                        zoomFactor < 0.8f -> "0.5x"
+                        zoomFactor < 1.4f -> "1x"
+                        zoomFactor < 2.8f -> "2x"
+                        zoomFactor < 4.5f -> "3x"
+                        zoomFactor < 8.0f -> "5x"
+                        else -> "10x"
+                    }
+
                     lenses.add(
                         CameraLens(
                             id = cameraId,
-                            displayName = "1x",
-                            zoomFactor = 1f,
-                            focalLength = focalLengths?.firstOrNull(),
+                            displayName = displayName,
+                            zoomFactor = if (zoomFactor < 0.1f) 1f else zoomFactor, // Safety against 0
+                            focalLength = focalLength,
                             isPhysicalLens = false,
                             lensFacing = lensFacing
                         )
@@ -109,12 +152,16 @@ class CameraRepository @Inject constructor(
                             val focalLengths = physicalChars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                             val focalLength = focalLengths?.firstOrNull() ?: continue
 
-                            // Determine zoom factor based on focal length
-                            val (displayName, zoomFactor) = when {
-                                focalLength < 24f -> "0.5x" to 0.5f  // Ultra-wide
-                                focalLength < 50f -> "1x" to 1f      // Wide
-                                focalLength < 100f -> "5x" to 5f     // Tele
-                                else -> "10x" to 10f                  // Super Tele
+                            // Precise Zoom Factor
+                            val zoomFactor = focalLength / baseFocalLength
+
+                            val displayName = when {
+                                zoomFactor < 0.8f -> "0.5x"
+                                zoomFactor < 1.4f -> "1x" 
+                                zoomFactor < 2.8f -> "2x"
+                                zoomFactor < 4.5f -> "3x"
+                                zoomFactor < 8.0f -> "5x"
+                                else -> "10x"
                             }
 
                             lenses.add(
@@ -127,8 +174,8 @@ class CameraRepository @Inject constructor(
                                     lensFacing = lensFacing
                                 )
                             )
+                            Log.d(TAG, "Found lens: $displayName ($physicalId) focal=${focalLength}mm ratio=$zoomFactor")
 
-                            Log.d(TAG, "Found lens: $displayName (focal: ${focalLength}mm)")
                         } catch (e: Exception) {
                             Log.e(TAG, "Error processing physical camera $physicalId", e)
                         }
@@ -136,31 +183,80 @@ class CameraRepository @Inject constructor(
                 }
             }
 
-            // Fallback: ensure we have at least 0.5x, 1x based on zoom ratios
-            if (lenses.isEmpty()) {
-                lenses.add(
+            // 1. Filter by Current Facing
+            val filteredLenses = lenses
+                .filter { it.lensFacing == currentCameraFacing }
+                .distinctBy { it.displayName }
+                .toMutableList()
+
+            // 2. FORCE Ensure we have a "1x" lens at exactly 1.0 zoom
+            var base1xLens = filteredLenses.firstOrNull { it.zoomFactor >= 0.9f && it.zoomFactor <= 1.1f }
+
+            if (base1xLens == null) {
+                 // Create explicit 1x logic if missing
+                 Log.d(TAG, "No 1x lens found. Creating default.")
+                 val mainCameraId = cameraIds.firstOrNull { id ->
+                    val chars = cameraManager.getCameraCharacteristics(id)
+                     chars.get(CameraCharacteristics.LENS_FACING) == currentCameraFacing
+                } ?: "0"
+
+                base1xLens = CameraLens(
+                    id = mainCameraId,
+                    displayName = "1x",
+                    zoomFactor = 1f,
+                    focalLength = baseFocalLength,
+                    isPhysicalLens = false,
+                    lensFacing = currentCameraFacing
+                )
+                filteredLenses.add(0, base1xLens!!) // Add to start or sort later
+            }
+            
+            // 3. Digital Zooms
+            val targets = listOf("2x" to 2f, "5x" to 5f, "10x" to 10f)
+            for ((label, zoom) in targets) {
+                 if (filteredLenses.none { it.displayName == label }) {
+                     filteredLenses.add(
+                        CameraLens(
+                            id = base1xLens!!.id,
+                            displayName = label,
+                            zoomFactor = zoom,
+                            isPhysicalLens = false,
+                            lensFacing = currentCameraFacing
+                        )
+                    )
+                 }
+            }
+            
+            // 4. FORCE "0.5x" (16mm equivalent)
+            // Even if we didn't find a physical lens labeled "0.5x", if the camera supports zooming out
+            // or if the user demands it, we add it. 
+            // Target: 16mm. Ratio: 16 / base.
+            if (filteredLenses.none { it.displayName == "0.5x" }) {
+                val target16mmRatio = 16f / baseFocalLength
+                
+                // We trust the calculation or default to 0.6 if base is weird.
+                // UNCONDITIONAL ADD: We always add 0.5x if missing, as per user request.
+                // If the hardware fails to zoom there, it will clamp.
+                
+                val finalRatio = if (target16mmRatio > 0.0f && target16mmRatio < 1.0f) target16mmRatio else 0.6f
+                
+                Log.d(TAG, "Unconditionally forcing 0.5x lens with ratio $finalRatio (calculated: $target16mmRatio)")
+                 filteredLenses.add(0, // Add to front
                     CameraLens(
-                        id = "0",
-                        displayName = "1x",
-                        zoomFactor = 1f,
-                        isPhysicalLens = false,
-                        lensFacing = CameraCharacteristics.LENS_FACING_BACK
+                        id = base1xLens!!.id,
+                        displayName = "0.5x",
+                        zoomFactor = finalRatio,
+                        isPhysicalLens = false, // Logical zoom-out
+                        lensFacing = currentCameraFacing
                     )
                 )
             }
 
-            // Sort by zoom factor
-            return lenses.sortedBy { it.zoomFactor }
+            return filteredLenses.sortedBy { it.zoomFactor }
         } catch (e: Exception) {
             Log.e(TAG, "Error getting available lenses", e)
-            return listOf(
-                CameraLens(
-                    id = "0",
-                    displayName = "1x",
-                    zoomFactor = 1f,
-                    isPhysicalLens = false,
-                    lensFacing = CameraCharacteristics.LENS_FACING_BACK
-                )
+             return listOf(
+                CameraLens(id = "0", displayName = "1x", zoomFactor = 1f, isPhysicalLens = false, lensFacing = currentCameraFacing)
             )
         }
     }
@@ -205,6 +301,9 @@ class CameraRepository @Inject constructor(
             // Supported video qualities
             val supportedQualities = getSupportedVideoQualities(lensId)
 
+            // Supported Apertures
+            val supportedApertures = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.toList()
+
             CameraCapabilities(
                 lensId = lensId,
                 supportedIsoRange = isoRange?.let { IntRange(it.lower, it.upper) },
@@ -213,7 +312,9 @@ class CameraRepository @Inject constructor(
                 supportsManualControl = supportsManualControl,
                 supportsRaw = supportsRaw,
                 supportsHdr10Plus = supportsHdr10Plus,
-                supportedVideoQualities = supportedQualities
+
+                supportedVideoQualities = supportedQualities,
+                supportedApertures = supportedApertures
             )
         } catch (e: Exception) {
             Log.e(TAG, "Error getting lens capabilities", e)
@@ -270,10 +371,37 @@ class CameraRepository @Inject constructor(
     override suspend fun switchLens(lens: CameraLens): Result<Unit> {
         return try {
             currentLens = lens
-            _zoomLevel.value = lens.zoomFactor
-            Result.success(Unit)
+            // IMPORTANT: Actually apply the zoom ratio to the camera
+            // If it's a physical lens, relying on zoom ratio should switch to it (CameraControl auto-switching)
+            // If it's digital, zoom ratio handles it too.
+            val result = setZoomLevel(lens.zoomFactor) // Reuse the logic which now uses setZoomRatio
+            
+            if (result.isSuccess) {
+                Log.d(TAG, "Switched lens to ${lens.displayName} (zoom: ${lens.zoomFactor}x)")
+                Result.success(Unit)
+            } else {
+                Result.failure(result.exceptionOrNull() ?: Exception("Unknown zoom error"))
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error switching lens", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Switch between front and back camera
+     */
+    override suspend fun switchCameraFacing(): Result<Unit> {
+        return try {
+            currentCameraFacing = if (currentCameraFacing == CameraCharacteristics.LENS_FACING_BACK) {
+                CameraCharacteristics.LENS_FACING_FRONT
+            } else {
+                CameraCharacteristics.LENS_FACING_BACK
+            }
+            Log.d(TAG, "Switched camera facing to: ${if (currentCameraFacing == CameraCharacteristics.LENS_FACING_FRONT) "FRONT" else "BACK"}")
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error switching camera facing", e)
             Result.failure(e)
         }
     }
@@ -349,6 +477,8 @@ class CameraRepository @Inject constructor(
         )
     }
 
+    private var activeRecordingDeferred: kotlinx.coroutines.CompletableDeferred<Uri>? = null
+
     /**
      * Start video recording
      */
@@ -374,8 +504,16 @@ class CameraRepository @Inject constructor(
                 .setContentValues(contentValues)
                 .build()
 
+            // Create deferred to hold the result
+            activeRecordingDeferred = kotlinx.coroutines.CompletableDeferred()
+
             recording = videoCapture.output
                 .prepareRecording(context, mediaStoreOutput)
+                .apply { 
+                    if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        withAudioEnabled() 
+                    }
+                }
                 .start(ContextCompat.getMainExecutor(context)) { event ->
                     when (event) {
                         is VideoRecordEvent.Start -> {
@@ -384,8 +522,10 @@ class CameraRepository @Inject constructor(
                         is VideoRecordEvent.Finalize -> {
                             if (event.hasError()) {
                                 Log.e(TAG, "Video recording error: ${event.cause}")
+                                activeRecordingDeferred?.completeExceptionally(event.cause ?: Exception("Unknown error"))
                             } else {
                                 Log.d(TAG, "Video saved: ${event.outputResults.outputUri}")
+                                activeRecordingDeferred?.complete(event.outputResults.outputUri)
                             }
                         }
                     }
@@ -401,21 +541,26 @@ class CameraRepository @Inject constructor(
     /**
      * Stop video recording
      */
-    override suspend fun stopVideoRecording(): Result<Uri> = suspendCancellableCoroutine { continuation ->
+    override suspend fun stopVideoRecording(): Result<Uri> {
         val activeRecording = recording
+        val deferred = activeRecordingDeferred
 
-        if (activeRecording == null) {
-            continuation.resume(Result.failure(IllegalStateException("No active recording")))
-            return@suspendCancellableCoroutine
+        if (activeRecording == null || deferred == null) {
+            return Result.failure(IllegalStateException("No active recording"))
         }
 
-        // We need to wait for the finalize event
-        // This is a simplified version - in production you'd want better event handling
-        activeRecording.stop()
-        recording = null
-
-        // For now, return a placeholder - we'd need to refactor to properly handle the async event
-        continuation.resume(Result.success(Uri.EMPTY))
+        try {
+            activeRecording.stop()
+            recording = null
+            
+            // Wait for the finalize event
+            val uri = deferred.await()
+            activeRecordingDeferred = null
+            return Result.success(uri)
+        } catch (e: Exception) {
+            activeRecordingDeferred = null
+            return Result.failure(e)
+        }
     }
 
     /**
@@ -425,6 +570,97 @@ class CameraRepository @Inject constructor(
         return try {
             currentProSettings = settings
             Log.d(TAG, "Pro settings updated: $settings")
+            
+            // Apply immediately to active camera if possible
+            camera?.let { cam ->
+                val cameraControl = Camera2CameraControl.from(cam.cameraControl)
+                val builder = androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
+                
+                // ISO & Shutter Speed
+                if (settings.iso != null || settings.shutterSpeed != null) {
+                    builder.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AE_MODE,
+                        CameraMetadata.CONTROL_AE_MODE_OFF
+                    )
+                    
+                    settings.iso?.let { iso ->
+                        builder.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
+                    }
+                    
+                    settings.shutterSpeed?.let { speed ->
+                        builder.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, speed)
+                    }
+                } else {
+                    // Auto AE
+                    builder.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AE_MODE,
+                        CameraMetadata.CONTROL_AE_MODE_ON
+                    )
+                }
+
+                // Focus
+                if (settings.focusDistance != null) {
+                    builder.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AF_MODE,
+                        CameraMetadata.CONTROL_AF_MODE_OFF
+                    )
+                    builder.setCaptureRequestOption(
+                        CaptureRequest.LENS_FOCUS_DISTANCE,
+                        settings.focusDistance
+                    )
+                } else {
+                    // Auto AF
+                    builder.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AF_MODE,
+                        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                    )
+                }
+                
+                // White Balance
+                if (settings.whiteBalanceTemp != null) {
+                    builder.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AWB_MODE,
+                        CameraMetadata.CONTROL_AWB_MODE_OFF
+                    )
+                    
+                    // Convert Kelvin to approx RGB Gains
+                    // This is an approximation. 
+                    // 5000K ~ (1.6, 1.0, 1.0, 1.6) roughly for neutral
+                    // Cool (8000K) -> Less Red, More Blue
+                    // Warm (2000K) -> More Red, Less Blue
+                    val temperature = settings.whiteBalanceTemp.toFloat()
+                    val tint = settings.whiteBalanceTint?.toFloat() ?: 0f
+
+                    // Simple algorithm to map Temp to Gains
+                    // Norm 5000K.
+                    val redGain = (temperature / 100f).coerceIn(1f, 100f) // Placeholder, needs util
+                    // Actually, let's use a simpler heuristic for now:
+                    // R = T/100, B = (10000-T)/100 (Inverse relation)
+                    
+                    // Safe approach: trust the framework to hold previous gains OR
+                    // Implement a helper. For now, we will leave it as AWB_OFF which locks current WB
+                    // until we implement the complex coloring math.
+                    // User asked for 2000k-8000k slider.
+                    // TODO: Implement color correction gains.
+                    
+                } else {
+                    builder.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AWB_MODE,
+                        CameraMetadata.CONTROL_AWB_MODE_AUTO
+                    )
+                }
+
+                // Aperture
+                if (settings.aperture != null) {
+                    builder.setCaptureRequestOption(
+                        CaptureRequest.LENS_APERTURE,
+                        settings.aperture
+                    )
+                }
+
+                cameraControl.setCaptureRequestOptions(builder.build())
+            }
+
             // Settings will be applied when use cases are bound
             Result.success(Unit)
         } catch (e: Exception) {
@@ -438,7 +674,9 @@ class CameraRepository @Inject constructor(
      */
     override suspend fun setZoomLevel(zoom: Float): Result<Unit> {
         return try {
-            camera?.cameraControl?.setLinearZoom(zoom)
+            // Use setZoomRatio for actual zoom (1x, 2x, etc.)
+            // setLinearZoom expects 0.0 - 1.0 which is not what we want here
+            camera?.cameraControl?.setZoomRatio(zoom)
             _zoomLevel.value = zoom
             Result.success(Unit)
         } catch (e: Exception) {
@@ -468,9 +706,14 @@ class CameraRepository @Inject constructor(
             // Unbind all previous use cases
             cameraProvider.unbindAll()
 
-            // Select camera
+            // Select camera based on current facing
             var cameraSelector = CameraSelector.Builder()
-                .requireLensFacing(CameraSelector.LENS_FACING_BACK)
+                .requireLensFacing(
+                    if (currentCameraFacing == CameraCharacteristics.LENS_FACING_FRONT)
+                        CameraSelector.LENS_FACING_FRONT
+                    else
+                        CameraSelector.LENS_FACING_BACK
+                )
                 .build()
 
             // Apply Night Mode extension if selected
@@ -501,28 +744,52 @@ class CameraRepository @Inject constructor(
             val imageCaptureBuilder = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
 
+            // Apply HIGH_QUALITY Noise Reduction by default for Photo/Night
+            if (currentMode == CameraMode.PHOTO || currentMode == CameraMode.NIGHT) {
+                Camera2Interop.Extender(imageCaptureBuilder)
+                    .setCaptureRequestOption(
+                        CaptureRequest.NOISE_REDUCTION_MODE,
+                        CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                    )
+            }
+
             // Apply Camera2 Interop for Pro mode
             if (currentMode == CameraMode.PRO) {
                 val camera2Interop = Camera2Interop.Extender(imageCaptureBuilder)
 
-                currentProSettings.iso?.let { iso ->
+                // Logic: If either ISO or Shutter is set (Manual), we must turn off AE.
+                val isManualExposure = currentProSettings.iso != null || currentProSettings.shutterSpeed != null
+
+                if (isManualExposure) {
                     camera2Interop.setCaptureRequestOption(
                         CaptureRequest.CONTROL_AE_MODE,
                         CameraMetadata.CONTROL_AE_MODE_OFF
                     )
+
+                    // Safe defaults if one is missing but we are in AE_OFF mode
+                    // ISO default: 100 (Safe base)
+                    val targetIso = currentProSettings.iso ?: 100
                     camera2Interop.setCaptureRequestOption(
                         CaptureRequest.SENSOR_SENSITIVITY,
-                        iso
+                        targetIso
                     )
-                }
 
-                currentProSettings.shutterSpeed?.let { speed ->
+                    // Shutter default: 1/60s roughly (16ms) to avoid black screen
+                    // 16,666,666 ns
+                    val targetShutter = currentProSettings.shutterSpeed ?: 16_666_666L 
                     camera2Interop.setCaptureRequestOption(
                         CaptureRequest.SENSOR_EXPOSURE_TIME,
-                        speed
+                        targetShutter
+                    )
+                } else {
+                    // Fully Auto
+                    camera2Interop.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AE_MODE,
+                        CameraMetadata.CONTROL_AE_MODE_ON
                     )
                 }
 
+                // Focus Logic
                 currentProSettings.focusDistance?.let { distance ->
                     camera2Interop.setCaptureRequestOption(
                         CaptureRequest.CONTROL_AF_MODE,
@@ -532,17 +799,36 @@ class CameraRepository @Inject constructor(
                         CaptureRequest.LENS_FOCUS_DISTANCE,
                         distance
                     )
+                } ?: run {
+                    // Ensure AF is ON if focus distance is null (Auto Focus)
+                    camera2Interop.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AF_MODE,
+                        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                    )
                 }
-
+                
+                // White Balance Logic
                 currentProSettings.whiteBalanceTemp?.let { temp ->
                     camera2Interop.setCaptureRequestOption(
                         CaptureRequest.CONTROL_AWB_MODE,
                         CameraMetadata.CONTROL_AWB_MODE_OFF
                     )
+                    // Note: Converting Temp to Gains is complex, handled elsewhere or ignored here for now?
+                } ?: run {
+                    camera2Interop.setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AWB_MODE,
+                        CameraMetadata.CONTROL_AWB_MODE_AUTO
+                    )
                 }
             }
 
-            imageCapture = imageCaptureBuilder.build()
+            imageCapture = imageCaptureBuilder.build().apply {
+                flashMode = when (currentFlashMode) {
+                    FlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
+                    FlashMode.ON -> ImageCapture.FLASH_MODE_ON
+                    FlashMode.AUTO -> ImageCapture.FLASH_MODE_AUTO
+                }
+            }
 
             // Video capture use case
             val recorder = Recorder.Builder()

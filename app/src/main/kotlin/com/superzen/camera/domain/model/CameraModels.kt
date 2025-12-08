@@ -55,7 +55,8 @@ data class ProSettings(
     val shutterSpeed: Long? = null,     // nanoseconds, null = auto
     val focusDistance: Float? = null,   // 0.0 to 1.0, null = auto
     val whiteBalanceTemp: Int? = null,  // Kelvin, null = auto
-    val whiteBalanceTint: Int? = null   // null = auto
+    val whiteBalanceTint: Int? = null,   // null = auto
+    val aperture: Float? = null         // f-number, null = auto
 )
 
 /**
@@ -66,6 +67,7 @@ data class CameraCapabilities(
     val supportedIsoRange: IntRange?,
     val supportedExposureTimeRange: LongRange?,
     val supportedFocusRange: ClosedFloatingPointRange<Float>?,
+    val supportedApertures: List<Float>?, // Available f-numbers
     val supportsManualControl: Boolean,
     val supportsRaw: Boolean,
     val supportsHdr10Plus: Boolean,

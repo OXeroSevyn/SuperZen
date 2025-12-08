@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.superzen.camera.domain.model.FlashMode
 
 /**
- * Simple shutter button
+ * Enhanced shutter button with animations
  */
 @Composable
 fun ShutterButton(
@@ -34,40 +34,109 @@ fun ShutterButton(
     accentColor: Color = Color.White
 ) {
     var isPressed by remember { mutableStateOf(false) }
+    var showFlash by remember { mutableStateOf(false) }
     
+    // Scale animation for press feedback
     val scale by animateFloatAsState(
         targetValue = if (isPressed) 0.85f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessHigh
         ),
-        label = "shutter_scale"
+        label = "shutter_scale",
+        finishedListener = {
+            if (isPressed) {
+                isPressed = false
+            }
+        }
     )
     
-    Box(
-        modifier = modifier
-            .size(72.dp)
-            .scale(scale)
-            .clip(CircleShape)
-            .clickable(
-                onClick = {
-                    isPressed = true
-                    onClick()
-                    isPressed = false
-                },
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() }
-            )
-            .background(
-                color = if (isRecording) Color.Red else Color.White,
-                shape = CircleShape
-            )
-            .border(
-                width = 3.dp,
-                color = Color.White.copy(alpha = 0.5f),
-                shape = CircleShape
-            )
+    // Flash animation for photo capture
+    val flashAlpha by animateFloatAsState(
+        targetValue = if (showFlash) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessHigh
+        ),
+        label = "flash_alpha",
+        finishedListener = {
+            if (showFlash) {
+                showFlash = false
+            }
+        }
     )
+    
+    // Pulsing animation for video recording
+    val recordingPulse by animateFloatAsState(
+        targetValue = if (isRecording) 1.1f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessLow
+        ),
+        label = "recording_pulse"
+    )
+    
+    // Morphing animation for shape (Circle <-> Rounded Square)
+    val cornerRadius by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (isRecording) 12.dp else 36.dp, // 36dp is half of 72dp (Circle), 12dp is rounded square
+        label = "corner_morph"
+    )
+
+    Box(
+        modifier = modifier.size(80.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        // Outer pulsing ring for video recording
+        if (isRecording) {
+            Box(
+                modifier = Modifier
+                    .size(80.dp)
+                    .scale(recordingPulse)
+                    .border(
+                        width = 3.dp,
+                        color = Color.Red.copy(alpha = 0.6f),
+                        shape = CircleShape
+                    )
+            )
+        }
+        
+        // Main shutter button
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .scale(scale)
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(cornerRadius))
+                .clickable(
+                    onClick = {
+                        isPressed = true
+                        if (!isRecording) {
+                            showFlash = true
+                        }
+                        onClick()
+                    },
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() }
+                )
+                .background(
+                    color = if (isRecording) Color.Red else Color.White,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(cornerRadius)
+                )
+                .border(
+                    width = 4.dp,
+                    color = Color.White.copy(alpha = 0.5f),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(cornerRadius)
+                )
+        )
+        
+        // Flash overlay for photo capture
+        if (flashAlpha > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = flashAlpha))
+            )
+        }
+    }
 }
 
 /**
@@ -199,25 +268,46 @@ fun CameraControlBar(
     modifier: Modifier = Modifier,
     accentColor: Color = Color.White
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
     ) {
-        GalleryButton(
-            onClick = onGalleryClick,
-            accentColor = accentColor
-        )
-        
-        ShutterButton(
-            onClick = onShutterClick,
-            isRecording = isRecording,
-            accentColor = accentColor
-        )
-        
-        SwitchCameraButton(
-            onClick = onSwitchCamera,
-            accentColor = accentColor
-        )
+        // Glass Dock Background
+        GlassOverlay(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(110.dp),
+            cornerRadius = 55.dp, // Pill shape
+            backgroundColor = Color.Black.copy(alpha = 0.4f), // Darker, subtle background
+            borderColor = Color.White.copy(alpha = 0.1f),
+            blurRadius = 24.dp
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Gallery (Left)
+                GalleryButton(
+                    onClick = onGalleryClick,
+                    accentColor = accentColor
+                )
+                
+                // Shutter (Center)
+                ShutterButton(
+                    onClick = onShutterClick,
+                    isRecording = isRecording,
+                    accentColor = accentColor
+                )
+                
+                // Switch (Right)
+                SwitchCameraButton(
+                    onClick = onSwitchCamera,
+                    accentColor = accentColor
+                )
+            }
+        }
     }
 }
